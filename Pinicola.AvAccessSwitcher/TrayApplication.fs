@@ -54,8 +54,13 @@ module internal TrayStateLogic =
 
     let initialState = createInitialState AppSettings.defaultSettings
 
-    /// Resolves the current dock state from KVM USB presence and external display availability.
-    let resolveDockState (isKvmConnected: bool) (isExternalDisplayConnected: bool) : DockState =
+    /// Resolves the current dock state from the previous dock state, KVM USB presence, and external display availability.
+    /// SwitchedAway is only reachable once the AV Access KVM has been observed as Active so connecting a non-AV Access display stays Unplugged.
+    let resolveDockState
+        (prevDockState: DockState option)
+        (isKvmConnected: bool)
+        (isExternalDisplayConnected: bool)
+        : DockState =
         match isExternalDisplayConnected, isKvmConnected with
         | false, false -> DockState.Unplugged
         | false, true ->
@@ -64,8 +69,13 @@ module internal TrayStateLogic =
             )
 
             DockState.Unplugged
-        | true, false -> DockState.SwitchedAway
         | true, true -> DockState.Active
+        | true, false ->
+            match prevDockState with
+            | Some DockState.Active
+            | Some DockState.SwitchedAway -> DockState.SwitchedAway
+            | Some DockState.Unplugged
+            | None -> DockState.Unplugged
 
     /// Determines whether keep-screen-awake should be active for the given mode and dock state.
     let isKeepAwakeActive (mode: KeepScreenAwakeMode) (dockState: DockState) : bool =
@@ -192,7 +202,9 @@ module internal TrayStateLogic =
         | CheckStatus userTriggered ->
             let isKvmConnected = deps.IsKvmConnected()
             let isExternalDisplayConnected = deps.IsExternalDisplayConnected()
-            let currentDockState = resolveDockState isKvmConnected isExternalDisplayConnected
+
+            let currentDockState =
+                resolveDockState state.LastDockState isKvmConnected isExternalDisplayConnected
 
             let nextStateBeforeIdle =
                 match state.LastDockState with

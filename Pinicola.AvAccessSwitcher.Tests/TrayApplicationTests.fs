@@ -62,18 +62,45 @@ module TrayApplicationTests =
         }
 
     [<Test>]
-    let ``resolveDockState maps KVM and external display signals to expected DockState`` () =
-        // Act
-        let bothFalse = TrayStateLogic.resolveDockState false false
-        let kvmOnly = TrayStateLogic.resolveDockState true false
-        let displayOnly = TrayStateLogic.resolveDockState false true
-        let bothTrue = TrayStateLogic.resolveDockState true true
+    let ``resolveDockState maps previous state, KVM, and external display signals to expected DockState`` () =
+        // Act & Assert: no external display -> always Unplugged
+        for prev in
+            [
+                None
+                Some DockState.Unplugged
+                Some DockState.Active
+                Some DockState.SwitchedAway
+            ] do
+            Assert.That(TrayStateLogic.resolveDockState prev false false, Is.EqualTo(DockState.Unplugged))
+            Assert.That(TrayStateLogic.resolveDockState prev true false, Is.EqualTo(DockState.Unplugged))
 
-        // Assert
-        Assert.That(bothFalse, Is.EqualTo(DockState.Unplugged))
-        Assert.That(kvmOnly, Is.EqualTo(DockState.Unplugged))
-        Assert.That(displayOnly, Is.EqualTo(DockState.SwitchedAway))
-        Assert.That(bothTrue, Is.EqualTo(DockState.Active))
+        // Act & Assert: KVM + external display -> always Active
+        for prev in
+            [
+                None
+                Some DockState.Unplugged
+                Some DockState.Active
+                Some DockState.SwitchedAway
+            ] do
+            Assert.That(TrayStateLogic.resolveDockState prev true true, Is.EqualTo(DockState.Active))
+
+        // Act & Assert: external display without KVM -> SwitchedAway only from Active or SwitchedAway
+        Assert.That(TrayStateLogic.resolveDockState None false true, Is.EqualTo(DockState.Unplugged))
+
+        Assert.That(
+            TrayStateLogic.resolveDockState (Some DockState.Unplugged) false true,
+            Is.EqualTo(DockState.Unplugged)
+        )
+
+        Assert.That(
+            TrayStateLogic.resolveDockState (Some DockState.Active) false true,
+            Is.EqualTo(DockState.SwitchedAway)
+        )
+
+        Assert.That(
+            TrayStateLogic.resolveDockState (Some DockState.SwitchedAway) false true,
+            Is.EqualTo(DockState.SwitchedAway)
+        )
 
     [<Test>]
     let ``isKeepAwakeActive evaluates all KeepScreenAwakeMode and DockState combinations`` () =
@@ -347,18 +374,15 @@ module TrayApplicationTests =
             )
         )
 
-    [<TestCase(true, "Started monitoring KVM (Display is SWITCHED AWAY. Display set to Show only on 1).")>]
-    [<TestCase(false, "Started monitoring KVM (Display is SWITCHED AWAY. Failed to set topology).")>]
-    let ``Initial CheckStatus when SwitchedAway applies ShowOnlyInternal topology``
-        (topologySuccess: bool, expectedMsg: string)
-        =
+    [<Test>]
+    let ``Initial CheckStatus with external display but no KVM stays Unplugged without changing topology`` () =
         // Arrange
-        let harness = createHarness false true topologySuccess
+        let harness = createHarness false true true
 
         let expectedState =
             Some {
                 TrayStateLogic.initialState with
-                    LastDockState = Some DockState.SwitchedAway
+                    LastDockState = Some DockState.Unplugged
                     AutoExtendOnReconnect = true
             }
 
@@ -368,9 +392,13 @@ module TrayApplicationTests =
 
         // Assert
         Assert.That(result, Is.EqualTo(expectedState))
-        Assert.That(harness.AppliedTopologies, Is.EqualTo(box [| NativeDisplay.DisplayTopology.ShowOnlyInternal |]))
-        Assert.That(harness.UiStates, Is.EqualTo(box [| DockState.SwitchedAway |]))
-        Assert.That(harness.Toasts, Is.EqualTo(box [| ("AV Access Switcher Started", expectedMsg) |]))
+        Assert.That(harness.AppliedTopologies, Is.Empty)
+        Assert.That(harness.UiStates, Is.EqualTo(box [| DockState.Unplugged |]))
+
+        Assert.That(
+            harness.Toasts,
+            Is.EqualTo(box [| ("AV Access Switcher Started", "Started monitoring KVM (Dock is UNPLUGGED).") |])
+        )
 
     [<Test>]
     let ``Initial CheckStatus when Unplugged updates UI without changing topology`` () =
@@ -544,7 +572,7 @@ module TrayApplicationTests =
         )
 
     [<Test>]
-    let ``CheckStatus transitions from Unplugged to SwitchedAway when replugged while KVM is on other PC`` () =
+    let ``CheckStatus stays Unplugged when connecting a non-AV Access external display`` () =
         // Arrange
         let harness = createHarness false true true
 
@@ -554,26 +582,42 @@ module TrayApplicationTests =
                 AutoExtendOnReconnect = true
         }
 
-        let expectedState =
-            Some { unpluggedState with LastDockState = Some DockState.SwitchedAway }
-
         // Act
         let result =
             TrayStateLogic.step harness.Dependencies unpluggedState (CheckStatus false)
 
         // Assert
+        Assert.That(result, Is.EqualTo(Some unpluggedState))
+        Assert.That(harness.AppliedTopologies, Is.Empty)
+        Assert.That(harness.UiStates, Is.Empty)
+        Assert.That(harness.Toasts, Is.Empty)
+
+    [<Test>]
+    let ``CheckStatus transitions from SwitchedAway to Unplugged when external display is disconnected`` () =
+        // Arrange
+        let harness = createHarness false false true
+
+        let switchedAwayState = {
+            TrayStateLogic.initialState with
+                LastDockState = Some DockState.SwitchedAway
+                AutoExtendOnReconnect = true
+        }
+
+        let expectedState =
+            Some { switchedAwayState with LastDockState = Some DockState.Unplugged }
+
+        // Act
+        let result =
+            TrayStateLogic.step harness.Dependencies switchedAwayState (CheckStatus false)
+
+        // Assert
         Assert.That(result, Is.EqualTo(expectedState))
-        Assert.That(harness.AppliedTopologies, Is.EqualTo(box [| NativeDisplay.DisplayTopology.ShowOnlyInternal |]))
-        Assert.That(harness.UiStates, Is.EqualTo(box [| DockState.SwitchedAway |]))
+        Assert.That(harness.AppliedTopologies, Is.Empty)
+        Assert.That(harness.UiStates, Is.EqualTo(box [| DockState.Unplugged |]))
 
         Assert.That(
             harness.Toasts,
-            Is.EqualTo(
-                box [|
-                    ("AV Access KVM Switched Away",
-                     "KVM switched to other PC. Display set to Show only on 1 (Laptop Screen).")
-                |]
-            )
+            Is.EqualTo(box [| ("AV Access Dock Unplugged", "USB-C cable unplugged. Display is on internal screen.") |])
         )
 
     [<Test>]
